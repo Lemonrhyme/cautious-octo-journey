@@ -40,7 +40,7 @@ static APVTS::ParameterLayout layout()
     return l;
 }
 
-struct KankaVox : juce::AudioProcessor
+struct GoddHydra : juce::AudioProcessor
 {
     APVTS apvts { *this, nullptr, "state", layout() };
     static constexpr unsigned N = 1u << 15;
@@ -51,6 +51,7 @@ struct KankaVox : juce::AudioProcessor
     int hop = 0;
     size_t pos = 0;
     std::vector<float> dbl, eL, eR;
+    std::atomic<float> inLevel { 0.0f }, outLevel { 0.0f };
     std::vector<float> cap;
     size_t cpos = 0, t = 0;
     int lastFx = 0;
@@ -61,7 +62,7 @@ struct KankaVox : juce::AudioProcessor
     juce::dsp::Chorus<float> chorus;
     juce::dsp::Reverb reverb;
 
-    KankaVox() : AudioProcessor(BusesProperties()
+    GoddHydra() : AudioProcessor(BusesProperties()
         .withInput("In", juce::AudioChannelSet::stereo(), true)
         .withOutput("Out", juce::AudioChannelSet::stereo(), true)) {}
 
@@ -141,6 +142,7 @@ struct KankaVox : juce::AudioProcessor
         auto* L = buf.getWritePointer(0);
         auto* R = buf.getWritePointer(1);
         const int len = buf.getNumSamples();
+        inLevel = buf.getMagnitude(0, len);
 
         const float breath = p("breath"), plos = p("plosive");
         const float lowc = 1 - std::exp(-juce::MathConstants<float>::twoPi * 150 / sr);
@@ -229,13 +231,14 @@ struct KankaVox : juce::AudioProcessor
             lim = want < lim ? want : lim + rel * (want - lim);
             L[s] = a * lim; R[s] = b * lim;
         }
+        outLevel = buf.getMagnitude(0, len);
     }
 
     bool isBusesLayoutSupported(const BusesLayout& b) const override {
         return b.getMainInputChannelSet() == juce::AudioChannelSet::stereo()
             && b.getMainOutputChannelSet() == juce::AudioChannelSet::stereo(); }
     void releaseResources() override {}
-    const juce::String getName() const override { return "KankaVox"; }
+    const juce::String getName() const override { return "GoddHydra"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     double getTailLengthSeconds() const override { return 4; }
@@ -281,30 +284,226 @@ struct KankaVox : juce::AudioProcessor
         if (auto xml = getXmlFromBinary(data, size)) apvts.replaceState(juce::ValueTree::fromXml(*xml)); }
 };
 
-struct Editor : juce::AudioProcessorEditor
+namespace col
 {
-    KankaVox& vox;
-    juce::TextEditor box;
-    juce::Label info;
-    juce::GenericAudioProcessorEditor knobs;
+    const juce::Colour bg(0xff0d0b12), panel(0xff17141f), edge(0xff2a2438), accent(0xffa77bff),
+                       glow(0xff6f3dff), text(0xffcfc6e6), dim(0xff7d7596);
+}
 
-    Editor(KankaVox& k) : juce::AudioProcessorEditor(k), vox(k), knobs(k)
+struct HydraLook : juce::LookAndFeel_V4
+{
+    HydraLook()
     {
-        box.setTextToShowWhenEmpty("Komut: trap, daha parlak, reverb azalt (Enter)", juce::Colours::grey);
-        box.onReturnKey = [this] { info.setText(vox.command(box.getText()), juce::dontSendNotification); box.clear(); };
-        addAndMakeVisible(box); addAndMakeVisible(info); addAndMakeVisible(knobs);
-        setSize(520, 640);
+        setColour(juce::Slider::rotarySliderFillColourId, col::accent);
+        setColour(juce::Slider::rotarySliderOutlineColourId, col::edge);
+        setColour(juce::ComboBox::backgroundColourId, col::panel);
+        setColour(juce::ComboBox::textColourId, col::text);
+        setColour(juce::ComboBox::outlineColourId, col::edge);
+        setColour(juce::TextEditor::backgroundColourId, col::panel);
+        setColour(juce::TextEditor::textColourId, col::text);
+        setColour(juce::TextEditor::outlineColourId, col::edge);
+        setColour(juce::Label::textColourId, col::dim);
     }
-
-    void resized() override
+    void drawRotarySlider(juce::Graphics& g, int x, int y, int w, int h, float pos, float a0, float a1, juce::Slider&) override
     {
-        auto r = getLocalBounds();
-        box.setBounds(r.removeFromTop(36).reduced(4));
-        info.setBounds(r.removeFromTop(24));
-        knobs.setBounds(r);
+        auto r = juce::Rectangle<float>((float) x, (float) y, (float) w, (float) h).reduced(6);
+        float d = juce::jmin(r.getWidth(), r.getHeight()), rad = d * 0.5f;
+        auto c = r.getCentre();
+        float ang = a0 + pos * (a1 - a0);
+        g.setColour(col::panel.brighter(0.08f));
+        g.fillEllipse(c.x - rad * 0.72f, c.y - rad * 0.72f, rad * 1.44f, rad * 1.44f);
+        juce::Path track, val;
+        track.addCentredArc(c.x, c.y, rad, rad, 0, a0, a1, true);
+        val.addCentredArc(c.x, c.y, rad, rad, 0, a0, ang, true);
+        g.setColour(col::edge);
+        g.strokePath(track, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(col::glow.withAlpha(0.35f));
+        g.strokePath(val, juce::PathStrokeType(7.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.setColour(col::accent);
+        g.strokePath(val, juce::PathStrokeType(3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        juce::Path tick;
+        tick.addRoundedRectangle(-1.5f, -rad * 0.68f, 3.0f, rad * 0.32f, 1.5f);
+        g.setColour(juce::Colours::white);
+        g.fillPath(tick, juce::AffineTransform::rotation(ang).translated(c.x, c.y));
     }
 };
 
-juce::AudioProcessorEditor* KankaVox::createEditor() { return new Editor(*this); }
+struct Knob : juce::Component
+{
+    juce::Slider s { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow };
+    juce::Label l;
+    std::unique_ptr<APVTS::SliderAttachment> att;
+    Knob(APVTS& a, const char* id, const char* name)
+    {
+        s.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 64, 16);
+        s.setColour(juce::Slider::textBoxTextColourId, col::text);
+        s.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        s.setDoubleClickReturnValue(true, a.getParameter(id)->convertFrom0to1(a.getParameter(id)->getDefaultValue()));
+        l.setText(name, juce::dontSendNotification);
+        l.setJustificationType(juce::Justification::centred);
+        l.setFont(juce::FontOptions(11.0f));
+        addAndMakeVisible(s); addAndMakeVisible(l);
+        att = std::make_unique<APVTS::SliderAttachment>(a, id, s);
+    }
+    void resized() override { auto r = getLocalBounds(); l.setBounds(r.removeFromBottom(14)); s.setBounds(r); }
+};
 
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new KankaVox(); }
+struct Choice : juce::Component
+{
+    juce::ComboBox c;
+    juce::Label l;
+    std::unique_ptr<APVTS::ComboBoxAttachment> att;
+    Choice(APVTS& a, const char* id, const char* name)
+    {
+        if (auto* pc = dynamic_cast<juce::AudioParameterChoice*>(a.getParameter(id)))
+            c.addItemList(pc->choices, 1);
+        l.setText(name, juce::dontSendNotification);
+        l.setJustificationType(juce::Justification::centred);
+        l.setFont(juce::FontOptions(11.0f));
+        addAndMakeVisible(c); addAndMakeVisible(l);
+        att = std::make_unique<APVTS::ComboBoxAttachment>(a, id, c);
+    }
+    void resized() override { auto r = getLocalBounds(); l.setBounds(r.removeFromBottom(14)); c.setBounds(r.withSizeKeepingCentre(r.getWidth() - 8, 26)); }
+};
+
+struct Group : juce::Component
+{
+    juce::String title;
+    juce::OwnedArray<juce::Component> items;
+    int cols;
+    Group(juce::String t, int c) : title(t), cols(c) {}
+    void add(juce::Component* k) { items.add(k); addAndMakeVisible(k); }
+    void paint(juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced(2);
+        g.setColour(col::panel); g.fillRoundedRectangle(r, 8);
+        g.setColour(col::edge);  g.drawRoundedRectangle(r, 8, 1.2f);
+        g.setColour(col::accent); g.setFont(juce::FontOptions(12.0f).withStyle("Bold"));
+        g.drawText(title, getLocalBounds().removeFromTop(24).withTrimmedLeft(12), juce::Justification::centredLeft);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().withTrimmedTop(24).reduced(6);
+        int rows = (items.size() + cols - 1) / cols, cw = r.getWidth() / cols, rh = r.getHeight() / juce::jmax(1, rows);
+        for (int i = 0; i < items.size(); ++i)
+            items[i]->setBounds(r.getX() + (i % cols) * cw, r.getY() + (i / cols) * rh, cw, rh);
+    }
+};
+
+struct Editor : juce::AudioProcessorEditor, juce::Timer
+{
+    GoddHydra& vox;
+    HydraLook look;
+    juce::TextEditor box;
+    juce::Label info;
+    juce::OwnedArray<Group> groups;
+    float inL = 0, outL = 0, curve[64] {};
+
+    Editor(GoddHydra& k) : juce::AudioProcessorEditor(k), vox(k)
+    {
+        setLookAndFeel(&look);
+        auto& a = vox.apvts;
+        auto grp = [&](const char* t, int cols) { auto* g = new Group(t, cols); groups.add(g); addAndMakeVisible(g); return g; };
+        auto kn = [&](Group* g, const char* id, const char* n) { g->add(new Knob(a, id, n)); };
+        auto ch = [&](Group* g, const char* id, const char* n) { g->add(new Choice(a, id, n)); };
+
+        auto* g1 = grp("TEMIZLIK", 2);  kn(g1, "gate", "Gate"); kn(g1, "breath", "Nefes"); kn(g1, "plosive", "Patlama"); kn(g1, "deess", "De-Ess");
+        auto* g2 = grp("AUTOTUNE", 3);  ch(g2, "key", "Ton"); ch(g2, "scale", "Gam"); kn(g2, "tune", "Miktar"); kn(g2, "speed", "Hiz");
+        auto* g3 = grp("EQ", 3);        kn(g3, "lowcut", "Low Cut"); kn(g3, "mud", "Camur"); kn(g3, "pres", "Parlak"); kn(g3, "air", "Hava");
+        auto* g4 = grp("DINAMIK", 2);   kn(g4, "thr", "Esik"); kn(g4, "ratio", "Oran"); kn(g4, "sat", "Drive");
+        auto* g5 = grp("MEKAN", 2);     kn(g5, "rmix", "Reverb"); kn(g5, "rsize", "Boyut"); kn(g5, "dmix", "Delay"); kn(g5, "dfb", "Tekrar");
+        auto* g6 = grp("KARAKTER", 2);  kn(g6, "chorus", "Chorus"); kn(g6, "width", "Genislik");
+        auto* g7 = grp("ZAMAN", 2);     ch(g7, "fx", "Efekt"); ch(g7, "fxlen", "Boy");
+        auto* g8 = grp("MASTER", 3);    kn(g8, "mswidth", "Stereo"); kn(g8, "loud", "Loudness"); kn(g8, "out", "Cikis");
+
+        box.setTextToShowWhenEmpty("Komut yaz: trap, daha parlak, reverb azalt  (Enter)", col::dim);
+        box.onReturnKey = [this] { info.setText(vox.command(box.getText()), juce::dontSendNotification); box.clear(); };
+        info.setColour(juce::Label::textColourId, col::accent);
+        addAndMakeVisible(box); addAndMakeVisible(info);
+        setSize(1100, 640);
+        startTimerHz(30);
+    }
+    ~Editor() override { setLookAndFeel(nullptr); }
+
+    void timerCallback() override
+    {
+        float i = vox.inLevel.load(), o = vox.outLevel.load();
+        inL = juce::jmax(i, inL * 0.9f); outL = juce::jmax(o, outL * 0.9f);
+        repaint();
+    }
+
+    void paint(juce::Graphics& g) override
+    {
+        g.fillAll(col::bg);
+        auto frame = getLocalBounds().toFloat().reduced(4);
+        g.setColour(col::glow.withAlpha(0.25f)); g.drawRoundedRectangle(frame, 14, 5);
+        g.setColour(col::accent.withAlpha(0.8f)); g.drawRoundedRectangle(frame, 14, 1.5f);
+
+        g.setColour(col::text); g.setFont(juce::FontOptions(22.0f).withStyle("Bold"));
+        g.drawText("G O D D H Y D R A", 20, 12, 300, 30, juce::Justification::centredLeft);
+
+        auto meter = [&](juce::Rectangle<float> r, float v, const char* n)
+        {
+            g.setColour(col::panel); g.fillRoundedRectangle(r, 3);
+            float h = r.getHeight() * juce::jlimit(0.0f, 1.0f, std::pow(v, 0.5f));
+            g.setColour(v > 0.9f ? juce::Colours::red : col::accent);
+            g.fillRoundedRectangle(r.withTop(r.getBottom() - h), 3);
+            g.setColour(col::dim); g.setFont(juce::FontOptions(10.0f));
+            g.drawText(n, r.translated(0, r.getHeight() + 2).withHeight(12), juce::Justification::centred);
+        };
+        meter({ (float) getWidth() - 56, 60, 10, 440 }, inL, "IN");
+        meter({ (float) getWidth() - 34, 60, 10, 440 }, outL, "OUT");
+
+        // orta ekran: EQ egrisi
+        auto eq = eqArea.toFloat();
+        g.setColour(col::panel); g.fillRoundedRectangle(eq, 8);
+        g.setColour(col::edge); g.drawRoundedRectangle(eq, 8, 1.2f);
+        juce::Path p;
+        for (int i = 0; i < 64; ++i)
+        {
+            float fx = (float) i / 63.0f, hz = 20.0f * std::pow(1000.0f, fx);
+            float db = 0;
+            db += -18.0f * std::exp(-std::pow(std::log2(hz / juce::jmax(20.0f, vox.p("lowcut"))), 2) * (hz < vox.p("lowcut") ? 1.0f : 40.0f));
+            db += vox.p("mud") * std::exp(-std::pow(std::log2(hz / 300.0f), 2) * 1.5f);
+            db += vox.p("pres") * std::exp(-std::pow(std::log2(hz / 3500.0f), 2) * 1.2f);
+            db += vox.p("air") / (1.0f + std::exp(-(std::log2(hz / 11000.0f)) * 3.0f));
+            float y = eq.getCentreY() - db * eq.getHeight() / 36.0f;
+            float x = eq.getX() + fx * eq.getWidth();
+            i == 0 ? p.startNewSubPath(x, y) : p.lineTo(x, y);
+        }
+        g.setColour(col::glow.withAlpha(0.4f)); g.strokePath(p, juce::PathStrokeType(6));
+        g.setColour(col::accent); g.strokePath(p, juce::PathStrokeType(2.2f));
+        g.setColour(col::edge); g.drawHorizontalLine((int) eq.getCentreY(), eq.getX() + 4, eq.getRight() - 4);
+        g.setColour(col::dim); g.setFont(juce::FontOptions(10.0f));
+        g.drawText("EQ  20 Hz  -  20 kHz", eq.reduced(8).toNearestInt(), juce::Justification::topLeft);
+    }
+
+    juce::Rectangle<int> eqArea;
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced(14);
+        auto top = r.removeFromTop(44);
+        box.setBounds(top.removeFromRight(420).reduced(0, 6));
+        info.setBounds(top.removeFromRight(220));
+        r.removeFromRight(62);
+        r.removeFromTop(8);
+        int colW = r.getWidth() / 4;
+        auto left = r.removeFromLeft(colW), right = r.removeFromRight(colW), mid = r;
+        groups[0]->setBounds(left.removeFromTop(left.getHeight() / 2));
+        groups[1]->setBounds(left);
+        groups[3]->setBounds(right.removeFromTop(right.getHeight() / 2));
+        groups[7]->setBounds(right);
+        eqArea = mid.removeFromTop(mid.getHeight() * 45 / 100).reduced(2);
+        groups[2]->setBounds(mid.removeFromTop(mid.getHeight() * 50 / 100));
+        auto low = mid;
+        int w = low.getWidth() / 3;
+        groups[4]->setBounds(low.removeFromLeft(w));
+        groups[5]->setBounds(low.removeFromLeft(w));
+        groups[6]->setBounds(low);
+    }
+};
+
+juce::AudioProcessorEditor* GoddHydra::createEditor() { return new Editor(*this); }
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new GoddHydra(); }
