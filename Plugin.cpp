@@ -66,7 +66,7 @@ struct GoddHydra : juce::AudioProcessor
         .withInput("In", juce::AudioChannelSet::stereo(), true)
         .withOutput("Out", juce::AudioChannelSet::stereo(), true)) {}
 
-    float p(const char* id) const { return apvts.getRawParameterValue(id)->load(); }
+    float p(const char* id) const { auto* v = apvts.getRawParameterValue(id); return v ? v->load() : 0.0f; }
     float at(unsigned i) const { return ring[i & (N - 1)]; }
     float read(float d) const { auto i = (unsigned) d; float fr = d - (float) i;
         return at(n - i) * (1 - fr) + at(n - i - 1) * fr; }
@@ -131,6 +131,7 @@ struct GoddHydra : juce::AudioProcessor
     void processBlock(juce::AudioBuffer<float>& buf, juce::MidiBuffer&) override
     {
         juce::ScopedNoDenormals noDenormals;
+        if (buf.getNumChannels() < 2) return;
         filters();
         comp.setThreshold(p("thr")); comp.setRatio(p("ratio"));
         comp.setAttack(5); comp.setRelease(80);
@@ -372,13 +373,14 @@ struct Group : juce::Component
     juce::OwnedArray<juce::Component> items;
     int cols;
     Group(juce::String t, int c) : title(t), cols(c) {}
+    ~Group() override { removeAllChildren(); }
     void add(juce::Component* k) { items.add(k); addAndMakeVisible(k); }
     void paint(juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat().reduced(2);
         g.setColour(col::panel); g.fillRoundedRectangle(r, 8);
         g.setColour(col::edge);  g.drawRoundedRectangle(r, 8, 1.2f);
-        g.setColour(col::accent); g.setFont(juce::FontOptions(12.0f).withStyle("Bold"));
+        g.setColour(col::accent); g.setFont(juce::Font(juce::FontOptions(12.0f)).boldened());
         g.drawText(title, getLocalBounds().removeFromTop(24).withTrimmedLeft(12), juce::Justification::centredLeft);
     }
     void resized() override
@@ -409,7 +411,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
 
         auto* g1 = grp("TEMIZLIK", 2);  kn(g1, "gate", "Gate"); kn(g1, "breath", "Nefes"); kn(g1, "plosive", "Patlama"); kn(g1, "deess", "De-Ess");
         auto* g2 = grp("AUTOTUNE", 3);  ch(g2, "key", "Ton"); ch(g2, "scale", "Gam"); kn(g2, "tune", "Miktar"); kn(g2, "speed", "Hiz");
-        auto* g3 = grp("EQ", 3);        kn(g3, "lowcut", "Low Cut"); kn(g3, "mud", "Camur"); kn(g3, "pres", "Parlak"); kn(g3, "air", "Hava");
+        auto* g3 = grp("EQ", 4);        kn(g3, "lowcut", "Low Cut"); kn(g3, "mud", "Camur"); kn(g3, "pres", "Parlak"); kn(g3, "air", "Hava");
         auto* g4 = grp("DINAMIK", 2);   kn(g4, "thr", "Esik"); kn(g4, "ratio", "Oran"); kn(g4, "sat", "Drive");
         auto* g5 = grp("MEKAN", 2);     kn(g5, "rmix", "Reverb"); kn(g5, "rsize", "Boyut"); kn(g5, "dmix", "Delay"); kn(g5, "dfb", "Tekrar");
         auto* g6 = grp("KARAKTER", 2);  kn(g6, "chorus", "Chorus"); kn(g6, "width", "Genislik");
@@ -420,10 +422,10 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         box.onReturnKey = [this] { info.setText(vox.command(box.getText()), juce::dontSendNotification); box.clear(); };
         info.setColour(juce::Label::textColourId, col::accent);
         addAndMakeVisible(box); addAndMakeVisible(info);
-        setSize(1100, 640);
+        setSize(1100, 700);
         startTimerHz(30);
     }
-    ~Editor() override { setLookAndFeel(nullptr); }
+    ~Editor() override { stopTimer(); setLookAndFeel(nullptr); removeAllChildren(); groups.clear(); }
 
     void timerCallback() override
     {
@@ -439,7 +441,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         g.setColour(col::glow.withAlpha(0.25f)); g.drawRoundedRectangle(frame, 14, 5);
         g.setColour(col::accent.withAlpha(0.8f)); g.drawRoundedRectangle(frame, 14, 1.5f);
 
-        g.setColour(col::text); g.setFont(juce::FontOptions(22.0f).withStyle("Bold"));
+        g.setColour(col::text); g.setFont(juce::Font(juce::FontOptions(22.0f)).boldened());
         g.drawText("G O D D H Y D R A", 20, 12, 300, 30, juce::Justification::centredLeft);
 
         auto meter = [&](juce::Rectangle<float> r, float v, const char* n)
@@ -449,7 +451,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
             g.setColour(v > 0.9f ? juce::Colours::red : col::accent);
             g.fillRoundedRectangle(r.withTop(r.getBottom() - h), 3);
             g.setColour(col::dim); g.setFont(juce::FontOptions(10.0f));
-            g.drawText(n, r.translated(0, r.getHeight() + 2).withHeight(12), juce::Justification::centred);
+            g.drawText(n, r.translated(0, r.getHeight() + 2).withHeight(12).expanded(8, 0), juce::Justification::centred);
         };
         meter({ (float) getWidth() - 56, 60, 10, 440 }, inL, "IN");
         meter({ (float) getWidth() - 34, 60, 10, 440 }, outL, "OUT");
@@ -463,11 +465,11 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         {
             float fx = (float) i / 63.0f, hz = 20.0f * std::pow(1000.0f, fx);
             float db = 0;
-            db += -18.0f * std::exp(-std::pow(std::log2(hz / juce::jmax(20.0f, vox.p("lowcut"))), 2) * (hz < vox.p("lowcut") ? 1.0f : 40.0f));
+            db -= 12.0f * juce::jmax(0.0f, std::log2(vox.p("lowcut") / hz));
             db += vox.p("mud") * std::exp(-std::pow(std::log2(hz / 300.0f), 2) * 1.5f);
             db += vox.p("pres") * std::exp(-std::pow(std::log2(hz / 3500.0f), 2) * 1.2f);
             db += vox.p("air") / (1.0f + std::exp(-(std::log2(hz / 11000.0f)) * 3.0f));
-            float y = eq.getCentreY() - db * eq.getHeight() / 36.0f;
+            float y = juce::jlimit(eq.getY() + 4, eq.getBottom() - 4, eq.getCentreY() - db * eq.getHeight() / 36.0f);
             float x = eq.getX() + fx * eq.getWidth();
             i == 0 ? p.startNewSubPath(x, y) : p.lineTo(x, y);
         }
@@ -482,6 +484,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
 
     void resized() override
     {
+        if (groups.size() < 8) return;
         auto r = getLocalBounds().reduced(14);
         auto top = r.removeFromTop(44);
         box.setBounds(top.removeFromRight(420).reduced(0, 6));
@@ -494,7 +497,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         groups[1]->setBounds(left);
         groups[3]->setBounds(right.removeFromTop(right.getHeight() / 2));
         groups[7]->setBounds(right);
-        eqArea = mid.removeFromTop(mid.getHeight() * 45 / 100).reduced(2);
+        eqArea = mid.removeFromTop(mid.getHeight() * 36 / 100).reduced(2);
         groups[2]->setBounds(mid.removeFromTop(mid.getHeight() * 50 / 100));
         auto low = mid;
         int w = low.getWidth() / 3;
