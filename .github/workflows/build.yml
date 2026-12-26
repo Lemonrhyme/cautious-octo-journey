@@ -9,5 +9,5 @@ jobs:
       - run: cmake --build build --config Release
       - uses: actions/upload-artifact@v4
         with:
-          name: KankaVox-VST3
-          path: build/KankaVox_artefacts/Release/VST3
+          name: goddhydra-VST3
+          path: build/goddhydra_artefacts/Release/VST3
